@@ -1,6 +1,7 @@
 import { JmixBuilder, Config } from '../src/index.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import nacl from 'tweetnacl';
 
 describe('JmixBuilder', () => {
   let builder: JmixBuilder;
@@ -165,6 +166,58 @@ describe('JmixBuilder', () => {
       
       expect(Array.isArray(envelope.audit.audit)).toBe(true);
       expect(envelope.audit.audit.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+  describe('encrypted packaging', () => {
+    it('round-trips: package, verify, decrypt, verify', async () => {
+      const config = await JmixBuilder.loadConfig(path.resolve('./samples/sample_config.json'));
+      const kp = nacl.box.keyPair();
+      const pub = Buffer.from(kp.publicKey).toString('base64');
+      const priv = Buffer.from(kp.secretKey).toString('base64');
+
+      const envelopeDir = await builder.packageEncryptedToDirectory(
+        path.resolve('./samples/study_1'),
+        config,
+        path.resolve(tempDir, 'enc'),
+        pub
+      );
+
+      // Plaintext payload is gone; only the ciphertext remains
+      await expect(fs.access(path.join(envelopeDir, 'payload'))).rejects.toThrow();
+      await expect(fs.access(path.join(envelopeDir, 'payload.tmp.tar'))).rejects.toThrow();
+      await fs.access(path.join(envelopeDir, 'payload.encrypted'));
+
+      // Hash verifies against the encrypted payload, and not without the key
+      const enc = await builder.verifyPayloadHash(envelopeDir, { recipientPrivateKeyBase64: priv });
+      expect(enc.mode).toBe('encrypted');
+      expect(enc.ok).toBe(true);
+      expect((await builder.verifyPayloadHash(envelopeDir)).ok).toBe(false);
+
+      // Decrypt restores the payload and its hash matches
+      const payloadDir = await builder.decryptEnvelope(envelopeDir, priv);
+      const metadata = JSON.parse(await fs.readFile(path.join(payloadDir, 'metadata.json'), 'utf-8'));
+      expect(metadata.patient.name).toBe(config.patient.name);
+      await fs.access(path.join(payloadDir, 'dicom'));
+      await expect(fs.access(path.join(envelopeDir, 'payload.decrypted.tar'))).rejects.toThrow();
+
+      const plain = await builder.verifyPayloadHash(envelopeDir);
+      expect(plain.mode).toBe('plaintext');
+      expect(plain.ok).toBe(true);
+    });
+
+    it('fails to decrypt with the wrong key', async () => {
+      const config = await JmixBuilder.loadConfig(path.resolve('./samples/sample_config.json'));
+      const kp = nacl.box.keyPair();
+      const other = nacl.box.keyPair();
+      const envelopeDir = await builder.packageEncryptedToDirectory(
+        path.resolve('./samples/study_1'),
+        config,
+        path.resolve(tempDir, 'enc'),
+        Buffer.from(kp.publicKey).toString('base64')
+      );
+      await expect(
+        builder.decryptEnvelope(envelopeDir, Buffer.from(other.secretKey).toString('base64'))
+      ).rejects.toThrow();
     });
   });
 });

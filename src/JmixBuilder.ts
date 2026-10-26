@@ -7,7 +7,6 @@ import {
 } from './validation/SchemaValidator.js';
 import { DicomProcessor } from './dicom/DicomProcessor.js';
 import { PayloadEncryptor } from './crypto/PayloadEncryptor.js';
-import tar from 'tar';
 import { PayloadDecryptor } from './crypto/PayloadDecryptor.js';
 import {
   JmixEnvelope,
@@ -290,18 +289,13 @@ export class JmixBuilder {
     // Compute payload hash over plaintext payload
     const payloadHash = await this.computePayloadHash(payloadDir);
 
-    // Tar the payload directory to a temporary tar file under the package root
-    const tmpTarPath = path.join(packageRoot, 'payload.tmp.tar');
-    await tar.c({ cwd: packageRoot, file: tmpTarPath, portable: true, gzip: false }, ['payload']);
-
-    // Read tar and encrypt
-    const tarBuf = await fs.readFile(tmpTarPath);
+    // Tar the payload directory in memory (entries under 'payload/') and encrypt
+    const tarBuf = await PayloadEncryptor.tarDirectory(payloadDir, 'payload');
     const { ciphertext, result } = PayloadEncryptor.encryptTar(tarBuf, recipientPublicKeyBase64);
     const encryptedPath = path.join(packageRoot, 'payload.encrypted');
     await fs.writeFile(encryptedPath, ciphertext);
 
-    // Cleanup plaintext tar and payload directory
-    await fs.rm(tmpTarPath, { force: true });
+    // Cleanup plaintext payload directory
     await fs.rm(payloadDir, { recursive: true, force: true });
 
     // Update manifest security
@@ -483,16 +477,10 @@ export class JmixBuilder {
       recipientPrivateKeyBase64
     );
 
-    // Write tar to temp and extract to payload/
-    const tmpTar = path.join(envelopeDir, 'payload.decrypted.tar');
-    await fs.writeFile(tmpTar, tarBuf);
-
+    // Extract to payload/
     const payloadDir = path.join(envelopeDir, 'payload');
     await fs.mkdir(payloadDir, { recursive: true });
-    await tar.x({ cwd: envelopeDir, file: tmpTar });
-
-    // Remove temp tar
-    await fs.rm(tmpTar, { force: true });
+    await PayloadDecryptor.extractTar(tarBuf, envelopeDir);
 
     // Optional: verify payload hash
     if (manifest?.security?.payload_hash) {
@@ -552,11 +540,9 @@ export class JmixBuilder {
         enc.auth_tag,
         opts.recipientPrivateKeyBase64
       );
-      const tmpTar = path.join(tmpWork, 'payload.tar');
-      await fs.writeFile(tmpTar, tarBuf);
       const tmpPayload = path.join(tmpWork, 'payload');
       await fs.mkdir(tmpPayload, { recursive: true });
-      await tar.x({ cwd: tmpWork, file: tmpTar });
+      await PayloadDecryptor.extractTar(tarBuf, tmpWork);
 
       const computed = await this.computePayloadHash(tmpPayload);
 

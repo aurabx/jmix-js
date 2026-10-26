@@ -14,10 +14,16 @@ export interface EncryptResult {
 export class PayloadEncryptor {
   /**
    * Create a tar archive (in-memory) from a directory.
-   * Paths inside the tar are relative to baseDir.
+   * Paths inside the tar are relative to baseDir, optionally under a prefix
+   * (e.g. 'payload' yields 'payload/metadata.json').
    */
-  static async tarDirectory(baseDir: string): Promise<Buffer> {
+  static async tarDirectory(baseDir: string, prefix = ''): Promise<Buffer> {
     const pack = tar.pack();
+
+    // Consume the pack while it is being written; otherwise entry callbacks
+    // never fire once the stream's internal buffer fills (backpressure deadlock).
+    const outPromise = consumeBuffer(pack as any);
+    outPromise.catch(() => {});
 
     async function addDir(dir: string, relPrefix = ''): Promise<void> {
       const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -43,12 +49,15 @@ export class PayloadEncryptor {
       }
     }
 
-    await addDir(baseDir);
+    try {
+      await addDir(baseDir, prefix);
+    } catch (err) {
+      pack.destroy(err as Error);
+      throw err;
+    }
     pack.finalize();
 
-    // Collect to Buffer using Node's consumers
-    const outBuf = await consumeBuffer(pack as any);
-    return Buffer.from(outBuf);
+    return Buffer.from(await outPromise);
   }
 
   /**

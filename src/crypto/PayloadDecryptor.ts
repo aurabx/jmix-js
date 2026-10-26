@@ -1,5 +1,8 @@
 import { createDecipheriv, hkdfSync } from 'crypto';
 import nacl from 'tweetnacl';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import tar from 'tar-stream';
 
 export class PayloadDecryptor {
   /**
@@ -41,5 +44,42 @@ export class PayloadDecryptor {
     const dec1 = decipher.update(ciphertext);
     const dec2 = decipher.final();
     return Buffer.concat([dec1, dec2]);
+  }
+
+  /**
+   * Extract an in-memory tar archive into destDir.
+   * Rejects entries that would resolve outside destDir and skips non-file/directory entries.
+   */
+  static async extractTar(tarData: Buffer, destDir: string): Promise<void> {
+    const root = path.resolve(destDir);
+    const extract = tar.extract();
+
+    const done = new Promise<void>((resolve, reject) => {
+      extract.on('finish', resolve);
+      extract.on('error', reject);
+    });
+
+    extract.on('entry', (header, stream, next) => {
+      void (async () => {
+        const target = path.resolve(root, header.name);
+        if (target !== root && !target.startsWith(root + path.sep)) {
+          throw new Error(`Unsafe path in tar archive: ${header.name}`);
+        }
+        if (header.type === 'directory') {
+          await fs.mkdir(target, { recursive: true });
+          stream.resume();
+        } else if (header.type === 'file') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of stream) chunks.push(chunk as Buffer);
+          await fs.mkdir(path.dirname(target), { recursive: true });
+          await fs.writeFile(target, Buffer.concat(chunks));
+        } else {
+          stream.resume();
+        }
+      })().then(() => next(), (err) => extract.destroy(err));
+    });
+
+    extract.end(tarData);
+    await done;
   }
 }

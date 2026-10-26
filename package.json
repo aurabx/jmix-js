@@ -36,14 +36,12 @@
     "ajv-formats": "^2.1.1",
     "daikon": "^1.2.0",
     "tar-stream": "^3.1.7",
-    "tweetnacl": "^1.0.3",
-    "tar": "^6.2.1"
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@types/jest": "^29.5.0",
     "@types/node": "^20.0.0",
     "@types/tar-stream": "^2.2.2",
-    "@types/tar": "^6.1.5",
     "@typescript-eslint/eslint-plugin": "^6.0.0",
     "@typescript-eslint/parser": "^6.0.0",
     "eslint": "^8.0.0",
